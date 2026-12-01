@@ -1,0 +1,38 @@
+{
+  "name": "g1-workbench",
+  "version": "0.2.0",
+  "productName": "G1 工作台",
+  "license": "MIT",
+  "main": "desktop/main.mjs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare:model": "node scripts/prepare-model.mjs",
+    "dev": "npm run prepare:model && vite --host 127.0.0.1 --port 8781 --strictPort",
+    "build": "npm run prepare:model && tsc --noEmit && vite build",
+    "start": "node scripts/server.mjs",
+    "desktop": "electron .",
+    "package:win": "npm run build && node desktop/package-windows.mjs",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.3.0",
+    "lucide-react": "^0.468.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "three": "^0.186.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.183.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "electron": "45.5.0",
+    "prettier": "^3.9.10",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.0"
+  }
+}

@@ -1,0 +1,226 @@
+.navigation-panel {
+  padding: clamp(14px, 2vw, 26px);
+}
+.navigation-panel[hidden] {
+  display: none;
+}
+.navigation-tabs {
+  margin-bottom: 14px;
+}
+.navigation-actions,
+.nav-view-controls,
+.nav-caption,
+.nav-console-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.navigation-actions {
+  margin-bottom: 13px;
+}
+.navigation-source,
+.nav-buttons,
+.nav-zoom,
+.nav-layer,
+.nav-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.navigation-source {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.nav-source-detail,
+.nav-warning {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.nav-buttons button {
+  transition:
+    transform 0.12s,
+    box-shadow 0.18s;
+}
+.nav-warning {
+  color: var(--amber);
+}
+.nav-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #bac7d7;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.nav-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8191a8;
+}
+.nav-status.fresh i {
+  background: #76d7ad;
+}
+.nav-status.file i {
+  background: #83c8ef;
+}
+.nav-view-controls {
+  padding: 9px 0;
+}
+.nav-view-controls .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.nav-layer {
+  font-size: 12px;
+  color: #b5c5d3;
+}
+.nav-layer select {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 7px;
+  background: var(--panel);
+  color: inherit;
+}
+.nav-zoom .icon-button {
+  width: 32px;
+  height: 32px;
+}
+.nav-zoom .secondary {
+  min-height: 30px;
+  padding: 4px 9px;
+}
+.navigation-drawing,
+.navigation-empty {
+  position: relative;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  height: clamp(290px, 49vh, 650px);
+  background-color: #101b29;
+}
+.navigation-drawing {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.navigation-drawing:active {
+  cursor: grabbing;
+}
+.navigation-drawing canvas,
+.navigation-drawing svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.navigation-plan,
+.navigation-empty {
+  background-image:
+    linear-gradient(rgba(145, 179, 200, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(145, 179, 200, 0.04) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+.navigation-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  text-align: center;
+  padding: 24px;
+  gap: 10px;
+  color: #7796b1;
+}
+.navigation-empty h3 {
+  color: #dce8f1;
+  font-size: 19px;
+}
+.navigation-empty p {
+  max-width: 32em;
+  font-size: 13px;
+  color: #9db0c3;
+}
+.nav-caption {
+  color: var(--muted);
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.nav-height-ramp {
+  background: linear-gradient(90deg, #40dbe6, #f9b649);
+  display: inline-block;
+  width: 50px;
+  height: 5px;
+  border-radius: 4px;
+  vertical-align: middle;
+}
+.nav-legend {
+  font-size: 12px;
+  color: #a9bbcb;
+  gap: 5px;
+}
+.nav-legend i {
+  width: 12px;
+  height: 3px;
+  background: #14a992;
+  border-radius: 3px;
+}
+.nav-legend .track {
+  margin-left: 4px;
+  background: #bc66bf;
+}
+.nav-legend .goal {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-left: 4px;
+  background: #ed9a52;
+}
+.nav-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 36px;
+  margin: 16px 0 0;
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+}
+.nav-facts dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.nav-facts dd {
+  margin: 4px 0 0;
+  color: #d4e1eb;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.nav-console-link {
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: #9eafc0;
+}
+.nav-console-link a {
+  color: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 620px) {
+  .nav-buttons,
+  .nav-view-controls {
+    width: 100%;
+  }
+  .navigation-empty,
+  .navigation-drawing {
+    height: 330px;
+  }
+  .nav-source-detail {
+    max-width: 100%;
+  }
+}

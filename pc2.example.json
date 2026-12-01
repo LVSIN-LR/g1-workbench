@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "host": "pc2.example.invalid",
+  "user": "unitree",
+  "port": 22,
+  "identityFile": "C:/path/to/your/ssh-key",
+  "python": "/usr/bin/python3",
+  "rosSetups": [],
+  "rosEnv": {},
+  "channels": {
+    "telemetry": { "verified": false, "topic": "/lowstate", "imuFrameVerified": false },
+    "rgb": { "verified": false, "topic": "" },
+    "depth": { "verified": false, "topic": "", "metersPerUnit": null, "maxMeters": 5 },
+    "lidar": { "verified": false, "topic": "" },
+    "desktop": { "verified": false, "display": "", "xauthority": "" }
+  }
+}

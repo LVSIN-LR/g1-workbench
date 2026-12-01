@@ -1,0 +1,16 @@
+node_modules/
+dist/
+runtime/
+public/model.json
+public/model-manifest.json
+*.local.json
+release/
+work/
+work/
+release/
+*.pcd
+!examples/demo-cloud.pcd
+*.pcap
+.env
+.env.*
+__pycache__/

@@ -1,0 +1,4 @@
+*.cmd text eol=crlf
+model/*.urdf -text
+model/meshes/*.STL binary
+third-party/UNITREE-LICENSE.txt -text

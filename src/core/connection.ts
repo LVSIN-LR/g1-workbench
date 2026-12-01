@@ -1,0 +1,134 @@
+import type { LiveChannel } from './live';
+
+export const connectionChannels: LiveChannel[] = ['telemetry', 'rgb', 'depth', 'lidar', 'desktop'];
+export type ConnectionState =
+  'unknown' | 'unconfigured' | 'idle' | 'connecting' | 'live' | 'stale' | 'stopped' | 'error';
+export type GatewayState = 'loading' | 'ready' | 'error';
+export interface ChannelConnection {
+  configured: boolean | null;
+  state: ConnectionState;
+  message: string;
+}
+export interface ConnectionSnapshot {
+  gateway: GatewayState;
+  channels: Record<LiveChannel, ChannelConnection>;
+}
+export const channelNames: Record<LiveChannel, string> = {
+  telemetry: '关节遥测',
+  rgb: '彩色相机',
+  depth: '深度视图',
+  lidar: '三维点云',
+  desktop: 'PC2 桌面',
+};
+const labels: Record<ConnectionState, string> = {
+  unknown: '状态未知',
+  unconfigured: '待配置',
+  idle: '未连接',
+  connecting: '连接中',
+  live: '实时',
+  stale: '已过期',
+  stopped: '已停止',
+  error: '连接异常',
+};
+export function getChannelStateLabel(state: ConnectionState) {
+  return labels[state];
+}
+export function configurationMessage(channel: LiveChannel, configured: boolean | null) {
+  if (configured === null) return '尚未读取本地连接配置';
+  if (configured) return '通道已配置；点击连接后确认实时状态';
+  return channel === 'telemetry'
+    ? '关节映射尚未完成核对，当前不能连接真实姿态'
+    : `${channelNames[channel]}数据源尚未配置或核对`;
+}
+export function readConfiguration(body: unknown): Record<LiveChannel, boolean> {
+  if (!body || typeof body !== 'object') throw Error('本地连接状态格式无效');
+  const b = body as { enabled?: unknown; channels?: Record<string, { configured?: unknown }> };
+  if (
+    typeof b.enabled !== 'boolean' ||
+    !b.channels ||
+    connectionChannels.some((c) => typeof b.channels?.[c]?.configured !== 'boolean')
+  )
+    throw Error('本地连接状态格式无效');
+  return Object.fromEntries(
+    connectionChannels.map((c) => [c, b.enabled && b.channels![c].configured]),
+  ) as Record<LiveChannel, boolean>;
+}
+
+/** A shared status registry, never a robot connection initiator. */
+export function createConnectionStore() {
+  let snapshot: ConnectionSnapshot = {
+    gateway: 'loading',
+    channels: Object.fromEntries(
+      connectionChannels.map((c) => [
+        c,
+        {
+          configured: null,
+          state: 'unknown',
+          message: configurationMessage(c, null),
+        },
+      ]),
+    ) as Record<LiveChannel, ChannelConnection>,
+  };
+  const listeners = new Set<() => void>();
+  const publish = (next: ConnectionSnapshot) => {
+    if (next === snapshot) return;
+    snapshot = next;
+    listeners.forEach((fn) => fn());
+  };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    configure(config: Record<LiveChannel, boolean>) {
+      const channels = { ...snapshot.channels };
+      for (const channel of connectionChannels) {
+        const old = channels[channel],
+          configured = config[channel];
+        if (old.configured === configured) continue;
+        const state = configured ? 'idle' : 'unconfigured';
+        // Existing sessions keep their observed state until their owner closes them.
+        const running = ['connecting', 'live', 'stale'].includes(old.state);
+        channels[channel] = {
+          configured,
+          state: running ? old.state : state,
+          message: running ? old.message : configurationMessage(channel, configured),
+        };
+      }
+      if (
+        snapshot.gateway !== 'ready' ||
+        connectionChannels.some((c) => channels[c] !== snapshot.channels[c])
+      )
+        publish({ gateway: 'ready', channels });
+    },
+    unavailable() {
+      const channels = { ...snapshot.channels };
+      for (const c of connectionChannels) {
+        const old = channels[c];
+        if (['connecting', 'live', 'stale'].includes(old.state)) continue;
+        if (
+          old.state !== 'unknown' ||
+          old.configured !== null ||
+          old.message !== '无法读取本地服务状态；请检查工作台是否已启动'
+        )
+          channels[c] = {
+            configured: null,
+            state: 'unknown',
+            message: '无法读取本地服务状态；请检查工作台是否已启动',
+          };
+      }
+      publish({ gateway: 'error', channels });
+    },
+    update(channel: LiveChannel, state: ConnectionState, message: string) {
+      const old = snapshot.channels[channel];
+      if (state === old.state && message === old.message) return;
+      publish({
+        ...snapshot,
+        channels: { ...snapshot.channels, [channel]: { ...old, state, message } },
+      });
+    },
+  };
+}
