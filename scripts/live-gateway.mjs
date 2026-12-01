@@ -4,7 +4,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { root } from './model-source.mjs';
 
-const channels = ['telemetry', 'rgb', 'depth', 'lidar', 'desktop'];
+const channels = ['telemetry', 'rgb', 'depth', 'lidar', 'imu', 'desktop', 'environment'];
+const rosTopic = (name) => typeof name === 'string' && /^\/[a-zA-Z0-9_/]+$/.test(name);
+const usesCamera = (cfg) => cfg?.source === 'hiking-shm' && cfg.standbyCapture === true;
+const usesRos = (channel, cfg) =>
+  channel !== 'desktop' && !['hiking-shm', 'unitree-rtp'].includes(cfg.source);
 const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
 export function validateConfig(c, channel) {
   if (!channels.includes(channel)) throw Error('未知通道');
@@ -28,31 +32,87 @@ export function validateConfig(c, channel) {
       throw Error('Invalid ROS environment');
   }
   const cfg = c.channels[channel];
-  if (channel !== 'desktop' && !/^\/[a-zA-Z0-9_/]+$/.test(cfg.topic))
+  if (cfg.python !== undefined && !unixPath(cfg.python)) throw Error('Invalid channel Python path');
+  if (
+    cfg.source !== undefined &&
+    ![
+      'ros2',
+      ...(channel === 'rgb'
+        ? ['unitree-rtp']
+        : channel === 'depth'
+          ? ['hiking-shm']
+          : channel === 'environment'
+            ? ['ros-environment']
+            : []),
+    ].includes(cfg.source)
+  )
+    throw Error('不支持的通道来源');
+  if (channel === 'imu') {
+    if (
+      !Array.isArray(cfg.sources) ||
+      !cfg.sources.length ||
+      cfg.sources.length > 3 ||
+      new Set(cfg.sources.map((s) => s?.kind)).size !== cfg.sources.length ||
+      cfg.sources.some(
+        (s) =>
+          !s ||
+          !['lowstate-pelvis', 'secondary-imu', 'ros-imu'].includes(s.kind) ||
+          !rosTopic(s.topic),
+      )
+    )
+      throw Error('请配置 IMU 话题和来源');
+  } else if (channel === 'environment' && cfg.source !== 'ros-environment') {
+    throw Error('环境传感器需要 ROS 标准消息源');
+  } else if (channel !== 'environment' && usesRos(channel, cfg) && !rosTopic(cfg.topic))
     throw Error('请先配置实际存在的话题');
+  if (cfg.source === 'hiking-shm') {
+    if (cfg.serialNumber && !/^\d{1,24}$/.test(cfg.serialNumber)) throw Error('无效的深度相机编号');
+    if (
+      usesCamera(cfg) &&
+      (!/^\d{6,24}$/.test(cfg.serialNumber) ||
+        !Number.isInteger(cfg.standbyMaxSeconds) ||
+        cfg.standbyMaxSeconds < 1 ||
+        cfg.standbyMaxSeconds > 600)
+    )
+      throw Error('待机预览需要相机序列号和 1–600 秒的预览时长');
+  }
+  if (cfg.source === 'unitree-rtp') {
+    const group = (cfg.multicastGroup ?? '230.1.1.1').split('.');
+    if (
+      group.length !== 4 ||
+      group.some((s) => !/^\d{1,3}$/.test(s) || +s > 255) ||
+      +group[0] < 224 ||
+      +group[0] > 239 ||
+      !/^[a-zA-Z0-9_.-]{1,15}$/.test(cfg.interface ?? 'eth0') ||
+      (cfg.udpPort !== undefined &&
+        (!Number.isInteger(cfg.udpPort) || cfg.udpPort < 1 || cfg.udpPort > 65535))
+    )
+      throw Error('无效的彩色组播配置');
+  }
   if (channel === 'desktop' && (!/^:\d+(\.\d+)?$/.test(cfg.display) || !unixPath(cfg.xauthority)))
     throw Error('请先核对 X11 会话与认证文件');
   if (channel === 'desktop' && !['ffmpeg', 'gstreamer'].includes(cfg.captureBackend || 'ffmpeg'))
     throw Error('不支持的桌面采集方式');
   if (
     channel === 'depth' &&
-    (!(cfg.metersPerUnit > 0) ||
-      !Number.isFinite(cfg.metersPerUnit) ||
+    ((cfg.source !== 'hiking-shm' &&
+      (!(cfg.metersPerUnit > 0) || !Number.isFinite(cfg.metersPerUnit))) ||
       !(cfg.maxMeters > 0) ||
       !Number.isFinite(cfg.maxMeters))
   )
     throw Error('请先核对深度单位及显示范围');
   return cfg;
 }
-export function sshInvocation(c, channel) {
-  validateConfig(c, channel);
-  const setup =
-    channel === 'desktop' ? [] : c.rosSetups.map((p) => '. ' + quote(p) + ' >/dev/null');
-  const env =
-    channel === 'desktop'
-      ? []
-      : Object.entries(c.rosEnv || {}).map(([k, v]) => `export ${k}=${quote(v)}`);
-  const command = [...setup, ...env, 'exec ' + quote(c.python) + ' -u -'].join(' && ');
+export function sshInvocation(c, channel, leaseLauncher) {
+  const cfg = validateConfig(c, channel);
+  const setup = !usesRos(channel, cfg)
+    ? []
+    : c.rosSetups.map((p) => '. ' + quote(p) + ' >/dev/null');
+  const env = !usesRos(channel, cfg)
+    ? []
+    : Object.entries(c.rosEnv || {}).map(([k, v]) => `export ${k}=${quote(v)}`);
+  const runner = leaseLauncher ? ' -u -c ' + quote(leaseLauncher) : ' -u -';
+  const command = [...setup, ...env, 'exec ' + quote(cfg.python ?? c.python) + runner].join(' && ');
   return [
     '-T',
     '-i',
@@ -112,7 +172,9 @@ export function createLiveGateway({
     s.closed = true;
     clearTimeout(s.timer);
     clearTimeout(s.attachTimer);
+    clearInterval(s.pulseTimer);
     s.response?.end();
+    s.child.stdin.end();
     s.child.kill();
     sessions.delete(s.id);
     audit(s.id, {
@@ -152,7 +214,13 @@ export function createLiveGateway({
       json(res, 200, {
         enabled: !!c?.enabled,
         channels: Object.fromEntries(
-          channels.map((id) => [id, { configured: !!(c?.enabled && c.channels?.[id]?.verified) }]),
+          channels.map((id) => [
+            id,
+            {
+              configured: !!(c?.enabled && c.channels?.[id]?.verified),
+              requiresActivation: id === 'depth' && usesCamera(c?.channels?.depth),
+            },
+          ]),
         ),
         sessions: sessions.size,
         canControl: false,
@@ -171,18 +239,31 @@ export function createLiveGateway({
           body += chunk;
           if (body.length > 2048) throw Error('Request too large');
         }
-        const { channel } = JSON.parse(body);
+        const { channel, activateDevice } = JSON.parse(body);
         const c = await readConfig(),
           cfg = validateConfig(c, channel);
+        if (channel === 'depth' && usesCamera(cfg) && activateDevice !== true)
+          throw Error('请在深度页面手动开启待机相机预览');
         if (
-          sessions.size + pendingChannels.size >= 4 ||
+          sessions.size + pendingChannels.size >= channels.length ||
           pendingChannels.has(channel) ||
           [...sessions.values()].some((s) => s.channel === channel)
         )
-          throw Error('此通道已有会话，或已达到 4 路上限；请先关闭旧会话');
+          throw Error('此通道已有会话，或所有通道已占用；请先关闭旧会话');
         pendingChannels.add(channel);
         reserved = channel;
-        const source = await readFile(resolve(root, 'scripts/pc2/observer.py'), 'utf8');
+        const source = await readFile(
+          resolve(
+            root,
+            channel === 'environment'
+              ? 'scripts/pc2/environment_observer.py'
+              : 'scripts/pc2/observer.py',
+          ),
+          'utf8',
+        );
+        const leaseLauncher = usesCamera(cfg)
+          ? await readFile(resolve(root, 'scripts/pc2/depth_lease.py'), 'utf8')
+          : undefined;
         const remoteConfig = { ...cfg, channel, maxSeconds: 600 };
         const program = `CONFIG = ${JSON.stringify(JSON.stringify(remoteConfig))}\n` + source;
         const id = randomUUID();
@@ -191,6 +272,9 @@ export function createLiveGateway({
           channel,
           target: `${c.user}@${c.host}:${c.port}`,
           scriptSHA256: createHash('sha256').update(source).digest('hex'),
+          ...(leaseLauncher
+            ? { leaseSHA256: createHash('sha256').update(leaseLauncher).digest('hex') }
+            : {}),
           configSHA256: createHash('sha256').update(JSON.stringify(c)).digest('hex'),
           programSHA256: createHash('sha256').update(program).digest('hex'),
           maxSeconds: 600,
@@ -215,7 +299,7 @@ export function createLiveGateway({
           { flag: 'wx' },
         );
         if (closing || res.destroyed) throw Error('预览请求已经结束');
-        const child = launch('ssh', sshInvocation(c, channel), {
+        const child = launch('ssh', sshInvocation(c, channel, leaseLauncher), {
           windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],
         });
@@ -254,17 +338,24 @@ export function createLiveGateway({
                 s.frames++;
                 if (
                   channel === 'telemetry' &&
-                  p.modeMachine === 15 &&
+                  [5, 15].includes(p.modeMachine) &&
                   p.modePr === 0 &&
                   Array.isArray(p.motors) &&
                   p.motors.length === 29 &&
                   p.motors.every((m) => Number.isFinite(m.q)) &&
-                  p.tick !== s.lastTick
+                  Number.isInteger(p.tick) &&
+                  p.tick >= 0 &&
+                  p.tick <= 0xffffffff &&
+                  (s.lastTick === undefined ||
+                    ((p.tick - s.lastTick) >>> 0 > 0 && (p.tick - s.lastTick) >>> 0 < 0x80000000))
                 ) {
                   s.lastFrameAt = Date.now();
                   s.lastTick = p.tick;
                 }
-              } else audit(id, { event: 'remote', packet: p }).catch(console.error);
+              } else {
+                if (p.type === 'error') s.lastError = p.message;
+                audit(id, { event: 'remote', packet: p }).catch(console.error);
+              }
               send(s, p);
             } catch {
               stop(s, 'invalid bridge protocol');
@@ -279,14 +370,30 @@ export function createLiveGateway({
         child.on('close', (code, signal) => {
           audit(id, { event: 'ssh_exit', code, signal, stderr }).catch(console.error);
           if (!s.closed) {
-            send(s, {
-              type: 'error',
-              message: code ? 'PC2 连接失败；检查电源、网络或运行依赖。' : '本次预览已结束。',
-            });
+            send(
+              s,
+              code === 0 && !signal
+                ? { type: 'status', channel, ended: true, message: '本次预览已结束。' }
+                : {
+                    type: 'error',
+                    channel,
+                    message: s.lastError || 'PC2 连接失败；请检查电源、网络或运行依赖。',
+                  },
+            );
             setTimeout(() => stop(s, 'ssh exited'), 500);
           }
         });
-        child.stdin.end(program);
+        if (leaseLauncher) {
+          child.stdin.write(Buffer.from(program).toString('base64') + '\n');
+          s.pulseTimer = setInterval(() => {
+            if (
+              !child.stdin.destroyed &&
+              !child.stdin.writableEnded &&
+              child.stdin.writableLength < 128
+            )
+              child.stdin.write('.');
+          }, 300);
+        } else child.stdin.end(program);
         json(res, 201, { id, events: `/api/live/session/${id}`, maxSeconds: 600 });
       } catch (e) {
         json(res, 409, { error: e.message });

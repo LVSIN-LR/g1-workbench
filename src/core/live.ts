@@ -1,6 +1,6 @@
-import type { Reading, RobotModel, TelemetryFrame } from './contracts';
+import type { G1MachineMode, Joint, Reading, RobotModel, TelemetryFrame, Vec3 } from './contracts';
 
-// Unitree SDK2 Python G1JointIndex, PR mode only. See docs/PC2接入说明.md.
+// Unitree SDK2 G1JointIndex. Only PR exposes the serial ankle and waist coordinates used by URDF.
 export const motorJoints = [
   'left_hip_pitch',
   'left_hip_roll',
@@ -32,18 +32,28 @@ export const motorJoints = [
   'right_wrist_pitch',
   'right_wrist_yaw',
 ].map((x) => x + '_joint');
-export type LiveChannel = 'telemetry' | 'rgb' | 'depth' | 'lidar' | 'desktop';
+export type LiveChannel = 'telemetry' | 'rgb' | 'depth' | 'lidar' | 'desktop' | 'imu' | 'environment';
 export interface LivePacket {
   type: 'frame' | 'hello' | 'status' | 'error';
   channel: LiveChannel;
   receivedAt: number;
   sequence: number;
   message?: string;
+  ended?: boolean;
   image?: string;
   points?: number[];
   frameId?: string;
   stamp?: { sec: number; nanosec: number } | null;
   sourceReceivedAt?: number;
+  sourceKind?: string;
+  sourceLabel?: string;
+  sourceAgeMs?: number;
+  quality?: string;
+  width?: number;
+  height?: number;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  depthRangeMeters?: number[];
   pointCount?: number;
   validFraction?: number;
   displayRangeMeters?: number[];
@@ -51,7 +61,12 @@ export interface LivePacket {
   modePr?: number;
   tick?: number;
   imuFrameVerified?: boolean;
+  imuSource?: 'lowstate-pelvis' | 'secondary-imu' | 'ros-imu';
   imuQuaternion?: (number | null)[];
+  imuRpy?: (number | null)[];
+  imuGyroscope?: (number | null)[];
+  imuAccelerometer?: (number | null)[];
+  environment?: { kind: string; topic: string; value: number; unit: string }[];
   motors?: {
     q: number | null;
     dq: number | null;
@@ -60,14 +75,32 @@ export interface LivePacket {
     motorstate: number;
   }[];
 }
+
+/** At the pinned unitree_ros revision these are the only two differing movable-joint origins. */
+export function jointOriginForMachine(joint: Joint, mode?: G1MachineMode): Vec3 {
+  if (mode === 5 && (joint.name === 'left_wrist_yaw_joint' || joint.name === 'right_wrist_yaw_joint'))
+    return [0.046, 0, 0];
+  return joint.xyz;
+}
+
+/** LowState.tick is uint32. A new connection starts with no previous tick. */
+export function isNewLowStateTick(previous: number | undefined, next: number | undefined): boolean {
+  if (typeof next !== 'number' || !Number.isInteger(next) || next < 0 || next > 0xffffffff) return false;
+  if (previous === undefined) return true;
+  const elapsed = (next - previous) >>> 0;
+  return elapsed > 0 && elapsed < 0x80000000;
+}
+
 export function telemetryFromPacket(p: LivePacket, model: RobotModel): TelemetryFrame {
-  if (p.type !== 'frame' || p.channel !== 'telemetry' || p.modeMachine !== 15 || p.modePr !== 0)
-    throw Error('遥测型号或关节模式不匹配；需要 mode_machine=15、PR=0');
+  if (p.type !== 'frame' || p.channel !== 'telemetry') throw Error('需要关节遥测帧');
+  if (p.modeMachine !== 5 && p.modeMachine !== 15)
+    throw Error('未识别的 G1 机型 ' + String(p.modeMachine) + '，支持 29 自由度机型 5 与 15');
+  if (p.modePr !== 0) throw Error('关节姿态需要 PR 模式（mode_pr=0），当前值为 ' + String(p.modePr));
   if (
     model.id !== 'g1_29dof_mode_15' ||
-    !p.motors ||
-    p.motors.length !== 29 ||
-    motorJoints.some((id) => !model.joints.some((j) => j.name === id))
+    !Array.isArray(p.motors) ||
+    (p.motors.length !== 29 && p.motors.length !== 35) ||
+    motorJoints.some((id) => !model.joints.some((j) => j.type === 'revolute' && j.name === id))
   )
     throw Error('29 关节映射与当前模型不匹配');
   const read = (v: number | null | undefined, unit: string): Reading => ({
@@ -81,7 +114,7 @@ export function telemetryFromPacket(p: LivePacket, model: RobotModel): Telemetry
   const joints: TelemetryFrame['joints'] = {};
   motorJoints.forEach((id, i) => {
     const m = p.motors![i];
-    if (m.q === null || !Number.isFinite(m.q) || Math.abs(m.q) > Math.PI * 4)
+    if (typeof m?.q !== 'number' || !Number.isFinite(m.q) || Math.abs(m.q) > Math.PI * 4)
       throw Error('遥测关节角度无效，未更新模型');
     joints[id] = {
       id,
@@ -99,8 +132,8 @@ export function telemetryFromPacket(p: LivePacket, model: RobotModel): Telemetry
   const q = p.imuQuaternion;
   let bodyQuaternion: [number, number, number, number] | undefined;
   if (
-    p.imuFrameVerified &&
-    q?.length === 4 &&
+    (p.imuSource === 'lowstate-pelvis' || (p.imuSource === undefined && p.imuFrameVerified === true)) &&
+    Array.isArray(q) && q.length === 4 &&
     q.every((v) => typeof v === 'number' && Number.isFinite(v))
   ) {
     const v = q as number[],
@@ -113,6 +146,7 @@ export function telemetryFromPacket(p: LivePacket, model: RobotModel): Telemetry
     source: 'live',
     sequence: p.sequence,
     receivedAt: p.receivedAt,
+    machineMode: p.modeMachine,
     joints,
     bodyQuaternion,
   };

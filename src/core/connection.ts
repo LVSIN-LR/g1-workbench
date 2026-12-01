@@ -1,11 +1,20 @@
 import type { LiveChannel } from './live';
 
-export const connectionChannels: LiveChannel[] = ['telemetry', 'rgb', 'depth', 'lidar', 'desktop'];
+export const connectionChannels: LiveChannel[] = [
+  'telemetry',
+  'rgb',
+  'depth',
+  'lidar',
+  'imu',
+  'environment',
+  'desktop',
+];
 export type ConnectionState =
   'unknown' | 'unconfigured' | 'idle' | 'connecting' | 'live' | 'stale' | 'stopped' | 'error';
 export type GatewayState = 'loading' | 'ready' | 'error';
 export interface ChannelConnection {
   configured: boolean | null;
+  requiresActivation?: boolean;
   state: ConnectionState;
   message: string;
 }
@@ -18,6 +27,8 @@ export const channelNames: Record<LiveChannel, string> = {
   rgb: '彩色相机',
   depth: '深度视图',
   lidar: '三维点云',
+  imu: '惯性传感器',
+  environment: '环境测量',
   desktop: 'PC2 桌面',
 };
 const labels: Record<ConnectionState, string> = {
@@ -35,9 +46,9 @@ export function getChannelStateLabel(state: ConnectionState) {
 }
 export function configurationMessage(channel: LiveChannel, configured: boolean | null) {
   if (configured === null) return '尚未读取本地连接配置';
-  if (configured) return '通道已配置；点击连接后确认实时状态';
+  if (configured) return '通道已配置，等待预览读取数据';
   return channel === 'telemetry'
-    ? '关节映射尚未完成核对，当前不能连接真实姿态'
+    ? '请先导入或启用本机 PC2 遥测配置'
     : `${channelNames[channel]}数据源尚未配置或核对`;
 }
 export function readConfiguration(body: unknown): Record<LiveChannel, boolean> {
@@ -46,11 +57,15 @@ export function readConfiguration(body: unknown): Record<LiveChannel, boolean> {
   if (
     typeof b.enabled !== 'boolean' ||
     !b.channels ||
-    connectionChannels.some((c) => typeof b.channels?.[c]?.configured !== 'boolean')
+    connectionChannels.some(
+      (c) =>
+        !(['imu', 'environment'].includes(c) && b.channels?.[c] === undefined) &&
+        typeof b.channels?.[c]?.configured !== 'boolean',
+    )
   )
     throw Error('本地连接状态格式无效');
   return Object.fromEntries(
-    connectionChannels.map((c) => [c, b.enabled && b.channels![c].configured]),
+    connectionChannels.map((c) => [c, b.enabled && b.channels![c]?.configured === true]),
   ) as Record<LiveChannel, boolean>;
 }
 
@@ -83,17 +98,20 @@ export function createConnectionStore() {
         listeners.delete(fn);
       };
     },
-    configure(config: Record<LiveChannel, boolean>) {
+    configure(config: Record<LiveChannel, boolean>, depthRequiresActivation = true) {
       const channels = { ...snapshot.channels };
       for (const channel of connectionChannels) {
         const old = channels[channel],
           configured = config[channel];
-        if (old.configured === configured) continue;
+        const requiresActivation = channel === 'depth' && depthRequiresActivation;
+        if (old.configured === configured && !!old.requiresActivation === requiresActivation)
+          continue;
         const state = configured ? 'idle' : 'unconfigured';
         // Existing sessions keep their observed state until their owner closes them.
         const running = ['connecting', 'live', 'stale'].includes(old.state);
         channels[channel] = {
           configured,
+          requiresActivation,
           state: running ? old.state : state,
           message: running ? old.message : configurationMessage(channel, configured),
         };

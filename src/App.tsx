@@ -92,10 +92,10 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [demoFrame, setFrame] = useState<TelemetryFrame | null>(null);
   const [source, setSource] = useState<'live' | 'demo'>('live');
-  const [followBody, setFollowBody] = useState(false);
-  const live = useLiveStream('telemetry', page === 'overview' && source === 'live', (p) => {
+  const [followBody, setFollowBody] = useState(true);
+  const live = useLiveStream('telemetry', !!model && page === 'overview' && source === 'live', (p) => {
     if (model) telemetryFromPacket(p, model);
-  });
+  }, true);
   const liveFrame = useMemo(
     () => (live.packet && model ? telemetryFromPacket(live.packet, model) : null),
     [live.packet, model],
@@ -433,7 +433,7 @@ export default function App() {
                       </button>
                     ) : (
                       <button className="primary" disabled={!live.active && !live.canStart} title={live.message} onClick={live.active ? live.stop : live.start}>
-                        {live.active ? '停止跟随' : live.canStart ? '连接真机姿态' : '姿态待核对'}
+                        {live.active ? '暂停自动跟随' : live.canStart ? '恢复自动跟随' : '等待遥测配置'}
                       </button>
                     )}
                     <button className="model-pill" onClick={() => setModelInfo(true)}>
@@ -477,9 +477,16 @@ export default function App() {
                           disabled={!liveFrame?.bodyQuaternion}
                           onChange={(e) => setFollowBody(e.target.checked)}
                         />
-                        机身姿态 {liveFrame?.bodyQuaternion ? '' : '（待核对 IMU）'}
+                        跟随机身朝向
                       </label>
                     )}
+                  </div>
+                )}
+                {!virtual && source === 'live' && (
+                  <div className="pose-source-strip" aria-label="真机姿态来源">
+                    <span>关节 <b>{live.fresh ? '29 / 29 已接收' : live.receivedAt ? '最近姿态已停止更新' : '等待有效遥测'}</b></span>
+                    <span>机身朝向 <b>{!live.fresh ? '无实时数据' : !liveFrame?.bodyQuaternion ? '当前帧无有效骨盆四元数' : followBody ? '跟随骨盆 IMU' : '已关闭跟随'}</b></span>
+                    {live.receivedAt && <span>最近接收 <b>{new Date(live.receivedAt).toLocaleTimeString('zh-CN', {hour12:false})}</b></span>}
                   </div>
                 )}
                 <div className="workspace-grid">
@@ -526,10 +533,14 @@ export default function App() {
                             : sourceLabel}
                       </span>
                     </div>
+                    <div className={'observed-scene' + (!virtual && source === 'live' && !live.fresh ? ' no-current-pose' : '')}>
                     <RobotScene
                       model={model}
                       active={page === 'overview' || virtual}
                       pose={virtual ? pose : demoPose}
+                      machineMode={!virtual && source === 'live' ? liveFrame?.machineMode : undefined}
+                      livePose={!virtual && source === 'live'}
+                      awaitingPose={!virtual && source === 'live' && !liveFrame}
                       sourceLabel={virtual ? '仅虚拟' : source === 'demo' ? paused ? '演示已暂停' : '演示数据' : live.fresh ? sourceLabel : live.packet ? '保留末次姿态 · 已过期' : '参考模型 · 无实时姿态'}
                       bodyQuaternion={
                         !virtual && source === 'live' && followBody
@@ -544,6 +555,8 @@ export default function App() {
                       temperatures={temps}
                       compare={virtual ? compare : null}
                     />
+                    {!virtual && source === 'live' && !!liveFrame && !live.fresh && <div className="pose-wait-label">最近有效姿态 · 当前未更新</div>}
+                    </div>
                     <div className="group-tabs" aria-label="身体部位">
                       {groups.map((g) => (
                         <button
@@ -718,7 +731,7 @@ export default function App() {
                             {source === 'demo'
                               ? '示例值 · 非实测'
                               : live.fresh
-                                ? '最新接收值 · 模型显示采用平滑'
+                                ? '最新有效帧 · 实测关节角'
                                 : '未收到新鲜遥测'}
                           </span>
                         </div>
@@ -998,13 +1011,13 @@ export default function App() {
                   <li>
                     <b>探索其他页面</b>
                     <span>
-                      在“建图与导航”中跟踪累计点云、查看导航路线，或打开本地 PCD 和路线 CSV。PC2 桌面和传感器支持按需预览，任务中心显示示例，连接与工具可打开原监控产品。
+                      在“建图与导航”中查看点云和路线。传感器页可同时预览彩色、深度、点云及惯性传感器。PC2 桌面可手动连接，任务中心显示示例。
                     </span>
                   </li>
                 </ol>
                 <div className="note">
                   <Info size={16} />
-                  真机数据需要主动连接；虚拟姿态独立，没有运动命令通道。
+                  总览和传感器页自动读取已配置的数据源。可随时暂停，虚拟姿态仅在本地编辑。
                 </div>
               </>
             )}

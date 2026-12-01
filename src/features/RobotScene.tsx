@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
-import { RotateCcw, Focus, Layers, Box, LoaderCircle } from 'lucide-react';
-import type { RobotModel, Pose } from '../core/contracts';
+import { RotateCcw, Focus, Layers, Box, LoaderCircle, Radio } from 'lucide-react';
+import type { G1MachineMode, RobotModel, Pose } from '../core/contracts';
+import { jointOriginForMachine } from '../core/live';
+import { setSceneOrientation } from '../core/scene-pose';
 import { jointLabel, groupOf, type Group } from '../core/pose';
 interface Props {
   model: RobotModel;
@@ -16,6 +18,9 @@ interface Props {
   temperatures: Record<string, number>;
   compare?: Pose | null;
   bodyQuaternion?: [number, number, number, number];
+  machineMode?: G1MachineMode;
+  livePose?: boolean;
+  awaitingPose?: boolean;
   sourceLabel?: string;
   active?: boolean;
 }
@@ -33,6 +38,14 @@ export default function RobotScene(props: Props) {
   const [error, setError] = useState('');
   const [xray, setXray] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [paintedLive, setPaintedLive] = useState(false);
+  const livePainted = useRef(false);
+  useLayoutEffect(() => {
+    if (!props.livePose || props.awaitingPose) {
+      livePainted.current = false;
+      setPaintedLive(false);
+    }
+  }, [props.livePose, props.awaitingPose]);
   useEffect(() => {
     const el = host.current!;
     let disposed = false;
@@ -260,7 +273,8 @@ export default function RobotScene(props: Props) {
         }
       },
     };
-    let stageWidth = 0, stageHeight = 0;
+    let stageWidth = 0,
+      stageHeight = 0;
     const resize = new ResizeObserver(() => {
       const { width, height } = el.getBoundingClientRect();
       stageWidth = width;
@@ -297,35 +311,54 @@ export default function RobotScene(props: Props) {
     const point = new THREE.Vector3();
     const axis = new THREE.Vector3();
     const targetRotation = new THREE.Quaternion();
-    const basisRotation = new THREE.Quaternion().setFromAxisAngle(
-      new THREE.Vector3(1, 0, 0),
-      -Math.PI / 2,
-    );
     const bodyRotation = new THREE.Quaternion();
+    let previousMode: G1MachineMode | undefined;
     let last = 0;
     let shadowReady = false;
     const render = (now: number) => {
       if (disposed) return;
       animation = requestAnimationFrame(render);
-      if (document.hidden || latest.current.active === false || !stageWidth || !stageHeight || now - last < 16) return;
+      if (
+        document.hidden ||
+        latest.current.active === false ||
+        loaded < entries.length ||
+        !stageWidth ||
+        !stageHeight ||
+        now - last < 16
+      )
+        return;
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       const p = latest.current;
       controls.enableDamping = !reduced.matches;
       let poseMoving = false;
-      const q = p.bodyQuaternion;
-      bodyRotation.copy(basisRotation);
-      if (q) bodyRotation.multiply(new THREE.Quaternion(q[1], q[2], q[3], q[0]));
-      if (robot.quaternion.angleTo(bodyRotation) > 0.00001) {
+      const mode = p.livePose ? p.machineMode : undefined;
+      if (mode !== previousMode) {
+        for (const j of model.joints)
+          jointWorld.get(j.name)!.position.set(...jointOriginForMachine(j, mode));
+        previousMode = mode;
         poseMoving = true;
-        robot.quaternion.slerp(bodyRotation, reduced.matches ? 1 : 1 - Math.exp(-18 * dt));
+      }
+      const blend = reduced.matches || p.livePose ? 1 : 1 - Math.exp(-18 * dt);
+      setSceneOrientation(bodyRotation, p.bodyQuaternion);
+      if (
+        p.livePose
+          ? !robot.quaternion.equals(bodyRotation)
+          : robot.quaternion.angleTo(bodyRotation) > 0.00001
+      ) {
+        poseMoving = true;
+        robot.quaternion.slerp(bodyRotation, blend);
       }
       for (const j of model.joints) {
         const turn = rotations.get(j.name)!;
         targetRotation.setFromAxisAngle(axis.set(...j.axis).normalize(), p.pose[j.name] || 0);
-        if (turn.quaternion.angleTo(targetRotation) > 0.00001) {
+        if (
+          p.livePose
+            ? !turn.quaternion.equals(targetRotation)
+            : turn.quaternion.angleTo(targetRotation) > 0.00001
+        ) {
           poseMoving = true;
-          turn.quaternion.slerp(targetRotation, reduced.matches ? 1 : 1 - Math.exp(-18 * dt));
+          turn.quaternion.slerp(targetRotation, blend);
         }
         if (ghost && p.compare)
           ghostRotations.get(j.name)?.quaternion.setFromAxisAngle(axis, p.compare[j.name] || 0);
@@ -382,6 +415,10 @@ export default function RobotScene(props: Props) {
           : '';
       }
       renderer.render(scene, camera);
+      if (p.livePose && !p.awaitingPose && !livePainted.current) {
+        livePainted.current = true;
+        setPaintedLive(true);
+      }
     };
     animation = requestAnimationFrame(render);
     const lost = (event: Event) => {
@@ -407,8 +444,9 @@ export default function RobotScene(props: Props) {
       controller.current = null;
     };
   }, [props.model, retry]);
+  const waiting = props.livePose && (props.awaitingPose || !paintedLive);
   return (
-    <div className={'robot-stage ' + (props.virtual ? 'is-virtual' : '')}>
+    <div className={'robot-stage ' + (props.virtual ? 'is-virtual' : '')} data-awaiting-pose={waiting || undefined}>
       <div className="stage-watermark">
         G1<span>EDU / U2</span>
       </div>
@@ -418,7 +456,10 @@ export default function RobotScene(props: Props) {
         <span className={'badge ' + (props.virtual ? 'amber' : 'cyan')}>
           {props.virtual ? '虚拟姿态 · 仅本地' : props.sourceLabel || '未连接'}
         </span>
-        <span className="mono">29 DOF / MODE 15</span>
+        <span className="mono">
+          29 DOF ·{' '}
+          {props.livePose && props.machineMode ? `DDS 机型 ${props.machineMode} / PR` : '模型 15'}
+        </span>
       </div>
       <div className="camera-views" aria-label="相机视角">
         {[
@@ -458,7 +499,7 @@ export default function RobotScene(props: Props) {
       </div>
       <div className="stage-footer">
         <span>
-          <Box size={13} /> 官方原机模型
+          <Box size={13} /> {props.livePose ? '官方参考外形 · 基座位置固定' : '官方原机模型'}
         </span>
         <span>拖动旋转 · 滚轮缩放 · 点击选择</span>
       </div>
@@ -472,7 +513,14 @@ export default function RobotScene(props: Props) {
           <small>仅可视范围，非报警阈值</small>
         </div>
       )}
-      {progress < 100 && !error && (
+      {waiting && !error && (
+        <div className="pose-wait-screen" role="status">
+          <Radio size={29} strokeWidth={1.5} />
+          <b>等待真机姿态</b>
+          <span>{props.awaitingPose ? '收到首个有效遥测帧后显示机器人。' : '正在绘制已收到的姿态。'}</span>
+        </div>
+      )}
+      {progress < 100 && !error && !waiting && (
         <div className="scene-loading">
           <LoaderCircle className="spin" />
           <b>正在装配官方模型</b>

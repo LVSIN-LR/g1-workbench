@@ -37,8 +37,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     fetch('/api/live/status', { signal: controller.signal, cache: 'no-store' })
       .then(async (r) => {
         if (!r.ok) throw Error('无法读取本地连接配置');
-        const config = readConfiguration(await r.json());
-        if (request.current === controller) store.configure(config);
+        const body = await r.json();
+        const config = readConfiguration(body);
+        if (request.current === controller)
+          store.configure(config, body.channels.depth.requiresActivation !== false);
       })
       .catch(() => {
         if (request.current === controller) store.unavailable();

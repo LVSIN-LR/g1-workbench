@@ -7,7 +7,16 @@ import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { resolve } from 'node:path';
-import { motorJoints, telemetryFromPacket, type LivePacket } from '../src/core/live.ts';
+import { Quaternion, Vector3 } from 'three';
+import {
+  isNewLowStateTick,
+  jointOriginForMachine,
+  motorJoints,
+  telemetryFromPacket,
+  type LivePacket,
+} from '../src/core/live.ts';
+import { setSceneOrientation } from '../src/core/scene-pose.ts';
+import type { Joint } from '../src/core/contracts.ts';
 // @ts-expect-error The gateway is a runtime ESM module.
 import { createLiveGateway, sshInvocation, validateConfig } from '../scripts/live-gateway.mjs';
 const model = JSON.parse(readFileSync(new URL('../public/model.json', import.meta.url), 'utf8'));
@@ -65,6 +74,70 @@ test('unverified semantic fields stay null; body IMU is opt-in and normalized on
       .bodyQuaternion,
     undefined,
   );
+});
+test('mode 5 and mode 15 project the same 29 PR axes and ignore the six reserved DDS slots', () => {
+  const p = packet();
+  const measured = p.motors!;
+  const fullLowState = [...measured, ...Array(6).fill({ q: null })];
+  for (const modeMachine of [5, 15] as const) {
+    const frame = telemetryFromPacket({ ...p, modeMachine, motors: fullLowState }, model);
+    assert.equal(frame.machineMode, modeMachine);
+    assert.equal(Object.keys(frame.joints).length, 29);
+    assert.equal(frame.joints.left_ankle_pitch_joint.position.value, measured[4].q);
+    assert.equal(frame.joints.waist_roll_joint.position.value, measured[13].q);
+    assert.equal(frame.joints.waist_pitch_joint.position.value, measured[14].q);
+    assert.equal(frame.joints.right_wrist_yaw_joint.position.value, measured[28].q);
+  }
+  assert.throws(() => telemetryFromPacket({ ...p, modeMachine: 10 }, model), /机型/);
+  assert.throws(() => telemetryFromPacket({ ...p, modeMachine: 5, modePr: 1 }, model), /PR/);
+  assert.throws(
+    () => telemetryFromPacket({ ...p, motors: fullLowState.slice(0, 30) }, model),
+    /29/,
+  );
+  for (const side of ['left', 'right']) {
+    const wrist = model.joints.find((j: Joint) => j.name === side + '_wrist_yaw_joint');
+    assert.deepEqual(jointOriginForMachine(wrist, 5), [0.046, 0, 0]);
+    assert.deepEqual(jointOriginForMachine(wrist, 15), [0.051, 0, 0]);
+  }
+});
+test('a frozen or out-of-order lowstate cannot refresh a pose; uint32 wrap and a new session can', () => {
+  assert.ok(isNewLowStateTick(undefined, 0));
+  assert.ok(isNewLowStateTick(15, 17));
+  assert.ok(isNewLowStateTick(0xffffffff, 0));
+  for (const tick of [17, 16, -1, 0x100000000, undefined, NaN])
+    assert.equal(isNewLowStateTick(17, tick), false);
+});
+test('pelvis wxyz follows measured yaw and roll in the Y-up view; other IMUs do not rotate the body', () => {
+  const p = packet();
+  const h = Math.SQRT1_2;
+  const sample = { ...p, modeMachine: 5, imuSource: 'lowstate-pelvis' as const };
+  const qYaw = telemetryFromPacket(
+    { ...sample, imuQuaternion: [h, 0, 0, h] },
+    model,
+  ).bodyQuaternion!;
+  const forward = new Vector3(1, 0, 0).applyQuaternion(setSceneOrientation(new Quaternion(), qYaw));
+  assert.ok(forward.distanceTo(new Vector3(0, 0, -1)) < 1e-12);
+  const qRoll = telemetryFromPacket(
+    { ...sample, imuQuaternion: [h, h, 0, 0] },
+    model,
+  ).bodyQuaternion!;
+  const up = new Vector3(0, 0, 1).applyQuaternion(setSceneOrientation(new Quaternion(), qRoll));
+  assert.ok(up.distanceTo(new Vector3(0, 0, 1)) < 1e-12);
+  for (const imuSource of ['ros-imu', 'secondary-imu'] as const)
+    assert.equal(
+      telemetryFromPacket({ ...sample, imuSource, imuFrameVerified: true }, model).bodyQuaternion,
+      undefined,
+    );
+  for (const imuQuaternion of [
+    [0, 0, 0, 0],
+    [null, 0, 0, 1],
+    [NaN, 0, 0, 1],
+    [9, 0, 0, 0],
+  ])
+    assert.equal(
+      telemetryFromPacket({ ...sample, imuQuaternion }, model).bodyQuaternion,
+      undefined,
+    );
 });
 test('offline and unverified configs never construct SSH; no forwarding or credential exposure in invocation', () => {
   assert.throws(() => validateConfig(config, 'telemetry'), /尚未启用/);

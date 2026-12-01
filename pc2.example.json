@@ -9,9 +9,31 @@
   "rosEnv": {},
   "channels": {
     "telemetry": { "verified": false, "topic": "/lowstate", "imuFrameVerified": false },
-    "rgb": { "verified": false, "topic": "" },
-    "depth": { "verified": false, "topic": "", "metersPerUnit": null, "maxMeters": 5 },
-    "lidar": { "verified": false, "topic": "" },
+    "rgb": {
+      "verified": false,
+      "source": "unitree-rtp",
+      "multicastGroup": "230.1.1.1",
+      "interface": "eth0",
+      "udpPort": 1720
+    },
+    "depth": {
+      "verified": false,
+      "source": "hiking-shm",
+      "maxMeters": 4,
+      "serialNumber": "",
+      "standbyCapture": false,
+      "standbyMaxSeconds": 60
+    },
+    "lidar": { "verified": false, "topic": "/utlidar/cloud_livox_mid360" },
+    "imu": {
+      "verified": false,
+      "sources": [
+        { "kind": "lowstate-pelvis", "topic": "/lowstate" },
+        { "kind": "secondary-imu", "topic": "/secondary_imu" },
+        { "kind": "ros-imu", "topic": "/utlidar/imu_livox_mid360" }
+      ]
+    },
+    "environment": { "verified": false, "source": "ros-environment" },
     "desktop": { "verified": false, "display": "", "xauthority": "" }
   }
 }

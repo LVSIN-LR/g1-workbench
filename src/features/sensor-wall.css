@@ -1,0 +1,192 @@
+.pose-source-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: -4px 0 14px;
+  font-size: 12px;
+  color: #849bad;
+}
+.pose-source-strip b {
+  margin-left: 5px;
+  font-weight: 550;
+  color: #c8dbe2;
+}
+.observed-scene {
+  position: relative;
+}
+.robot-stage[data-awaiting-pose='true'] > :not(.pose-wait-screen):not(.scene-loading) {
+  visibility: hidden;
+}
+.pose-wait-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  padding: 22px;
+  text-align: center;
+  color: #b9cdd8;
+  background: radial-gradient(ellipse at center, #1a2c38, #111c28 72%);
+}
+.pose-wait-screen svg {
+  color: #87c9ce;
+}
+.pose-wait-screen b {
+  font-size: 18px;
+  font-weight: 550;
+}
+.pose-wait-screen span {
+  color: #9cafbe;
+  font-size: 12px;
+}
+.observed-scene.no-current-pose .scene {
+  filter: saturate(0.35);
+  opacity: 0.64;
+}
+.pose-wait-label {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 48px;
+  transform: translateX(-50%);
+  border: 1px solid #806d42;
+  background: #211e16ed;
+  color: #e8cd91;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.sensor-wall {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 20px;
+}
+.sensor-tile {
+  min-width: 0;
+}
+.sensor-tile .panel-heading > b {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sensor-heading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sensor-tile .live-controls {
+  flex-wrap: wrap;
+}
+.sensor-wall .live-viewport {
+  height: clamp(180px, 19vw, 310px);
+  min-height: 0;
+}
+.sensor-tile .live-viewport:fullscreen {
+  height: 100vh;
+}
+.sensor-wall .live-empty {
+  text-align: center;
+}
+.sensor-wall .live-empty h3 {
+  font-size: 15px;
+}
+.sensor-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding: 12px 17px;
+  border-top: 1px solid var(--line);
+}
+.sensor-facts dt,
+.imu-frame {
+  color: var(--muted);
+  font-size: 11px;
+}
+.sensor-facts dd {
+  margin: 3px 0 0;
+  color: #d1e1e8;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.sensor-activation-note {
+  color: var(--amber);
+  margin: 0 14px 10px;
+  font-size: 12px;
+}
+.sensor-wall .imu-viewport {
+  overflow: auto;
+  height: auto;
+  max-height: 390px;
+  min-height: 180px;
+}
+.sensor-tile .imu-viewport:fullscreen {
+  max-height: none;
+  height: 100vh;
+}
+.imu-readings {
+  width: 100%;
+  align-self: start;
+  padding: 10px 13px;
+}
+.imu-source {
+  border-bottom: 1px solid var(--line);
+  padding: 7px 0;
+}
+.imu-source:last-child {
+  border-bottom: 0;
+}
+.imu-source-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.imu-source-heading b {
+  font-size: 12px;
+}
+.imu-source-heading span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.imu-source[data-fresh='true'] .imu-source-heading span {
+  color: #8bd5bc;
+}
+.imu-source dl {
+  margin: 5px 0 0;
+}
+.imu-source dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.imu-source dt,
+.imu-source dd {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.7;
+}
+.imu-source dt {
+  color: #8b9eb1;
+}
+.imu-source dd {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 930px) {
+  .sensor-wall {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sensor-wall .live-viewport {
+    height: clamp(200px, 42vw, 360px);
+  }
+  .sensor-wall .imu-viewport {
+    height: auto;
+  }
+}

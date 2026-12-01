@@ -1,4 +1,6 @@
 export type Vec3 = [number, number, number];
+/** LowState.mode_machine hardware revision for the verified 29-joint PR layouts. */
+export type G1MachineMode = 5 | 15;
 export interface Joint {
   name: string;
   type: string;
@@ -52,6 +54,7 @@ export interface TelemetryFrame {
   sequence: number;
   receivedAt: number;
   joints: Record<string, JointState>;
+  machineMode?: G1MachineMode;
   /** Verified pelvis IMU body-to-world quaternion, wxyz. No translation estimate. */
   bodyQuaternion?: [number, number, number, number];
 }

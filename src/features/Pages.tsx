@@ -17,6 +17,8 @@ import {
   Globe,
   Radio,
   RefreshCw,
+  Compass,
+  Thermometer,
 } from 'lucide-react';
 import { channelNames, connectionChannels } from '../core/connection';
 import { ChannelStatus, useConnections } from './ConnectionStatus';
@@ -123,7 +125,7 @@ export function Tasks() {
 }
 export function Tools() {
   const { channels, refresh, refreshing, gateway } = useConnections();
-  const icons = { telemetry: Radio, rgb: Camera, depth: ScanLine, lidar: Box, desktop: Monitor };
+  const icons = { telemetry: Radio, rgb: Camera, depth: ScanLine, lidar: Box, imu: Compass, environment: Thermometer, desktop: Monitor };
   return (
     <div className="page-enter">
       <div className="section-lead">

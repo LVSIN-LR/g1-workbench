@@ -1,17 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Camera, ScanLine, Box, Monitor, Maximize, PlugZap, Unplug } from 'lucide-react';
-import { useLiveStream } from '../adapters/live';
-import type { LiveChannel, LivePacket } from '../core/live';
+import {
+  Camera,
+  ScanLine,
+  Box,
+  Monitor,
+  Maximize,
+  PlugZap,
+  Unplug,
+  Compass,
+  Pause,
+  Play,
+} from 'lucide-react';
+import { useLiveStream, type ImuReading } from '../adapters/live';
+import type { LivePacket } from '../core/live';
 import { ChannelStatus } from './ConnectionStatus';
+import { EnvironmentReadings } from './EnvironmentReadings';
+import './sensor-wall.css';
 
 function FrameAge({ receivedAt, active }: { receivedAt: number | null; active: boolean }) {
   const [now, setNow] = useState(Date.now());
   const hasFrame = receivedAt !== null;
   useEffect(() => {
     setNow(Date.now());
-    if (!active || !hasFrame) return;
+    if (!hasFrame) return;
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, [hasFrame, active]);
@@ -20,7 +33,14 @@ function FrameAge({ receivedAt, active }: { receivedAt: number | null; active: b
 
 function validateVisual(p: LivePacket) {
   if (p.type !== 'frame') return;
-  if (p.channel === 'lidar') {
+  if (p.channel === 'imu') {
+    if (
+      !['lowstate-pelvis', 'secondary-imu', 'ros-imu'].includes(p.imuSource || '') ||
+      (![p.imuAccelerometer, p.imuGyroscope, p.imuRpy].some((v) => vector(v, 3)) &&
+        !unitQuaternion(p.imuQuaternion))
+    )
+      throw Error('IMU 来源或观测值无效');
+  } else if (p.channel === 'lidar') {
     if (
       !Array.isArray(p.points) ||
       p.points.length > 9000 ||
@@ -30,6 +50,7 @@ function validateVisual(p: LivePacket) {
       throw Error('点云格式无效');
   } else if (
     typeof p.image !== 'string' ||
+    !p.image.startsWith('/9j/') ||
     p.image.length > 1200000 ||
     !/^[a-zA-Z0-9+/=]+$/.test(p.image)
   )
@@ -58,7 +79,12 @@ function PointCloud({ points }: { points: number[] }) {
     controls.enableDamping = true;
     const geometry = new THREE.BufferGeometry(),
       material = new THREE.PointsMaterial({ color: '#79dbe9', size: 0.027 });
+    const position = new THREE.BufferAttribute(new Float32Array(9000), 3);
+    position.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', position);
+    geometry.setDrawRange(0, 0);
     const cloud = new THREE.Points(geometry, material);
+    cloud.frustumCulled = false;
     cloud.rotation.x = -Math.PI / 2;
     scene.add(cloud);
     const grid = new THREE.GridHelper(10, 20, '#3a5c6d', '#253541');
@@ -78,8 +104,9 @@ function PointCloud({ points }: { points: number[] }) {
       if (document.hidden) return;
       if (previous !== data.current) {
         previous = data.current;
-        geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.current, 3));
-        geometry.computeBoundingSphere();
+        position.array.set(data.current);
+        position.needsUpdate = true;
+        geometry.setDrawRange(0, data.current.length / 3);
       }
       controls.update();
       renderer.render(scene, camera);
@@ -103,93 +130,279 @@ function PointCloud({ points }: { points: number[] }) {
     </div>
   );
 }
-function Preview({ channel, name }: { channel: LiveChannel; name: string }) {
-  const stream = useLiveStream(channel, true, validateVisual),
-    viewport = useRef<HTMLDivElement>(null);
-  const p = stream.packet;
+function vector(values: (number | null)[] | undefined, length: number): values is number[] {
   return (
-    <div className="panel live-panel">
+    !!values &&
+    values.length === length &&
+    values.every((x) => typeof x === 'number' && Number.isFinite(x))
+  );
+}
+function unitQuaternion(values: (number | null)[] | undefined): values is number[] {
+  return vector(values, 4) && Math.abs(Math.hypot(...values) - 1) < 0.1;
+}
+function orientation(packet: LivePacket) {
+  if (vector(packet.imuRpy, 3)) return packet.imuRpy.map((v) => (v * 180) / Math.PI);
+  if (!unitQuaternion(packet.imuQuaternion)) return null;
+  const norm = Math.hypot(...packet.imuQuaternion);
+  const [w, x, y, z] = packet.imuQuaternion.map((v) => v / norm);
+  return [
+    Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
+    Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))),
+    Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
+  ].map((v) => (v * 180) / Math.PI);
+}
+const imuLabels = {
+  'lowstate-pelvis': '骨盆 IMU',
+  'secondary-imu': '躯干 IMU',
+  'ros-imu': '雷达 IMU',
+};
+function ImuView({
+  readings,
+  connected,
+}: {
+  readings: Record<string, ImuReading>;
+  connected: boolean;
+}) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="imu-readings">
+      {Object.entries(imuLabels).map(([id, name]) => {
+        const sample = readings[id],
+          p = sample?.packet,
+          current = !!sample && connected && sample.freshUntil > Math.max(now, Date.now());
+        if (!p)
+          return (
+            <section key={id} className="imu-source">
+              <div className="imu-source-heading">
+                <b>{name}</b>
+                <span>未收到</span>
+              </div>
+            </section>
+          );
+        const angles = orientation(p);
+        return (
+          <section key={id} className="imu-source" data-source={id} data-fresh={current}>
+            <div className="imu-source-heading">
+              <b>{p.sourceLabel || name}</b>
+              <span>
+                {current ? '实时' : '最近读数'} ·{' '}
+                {new Date(sample.receivedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+              </span>
+            </div>
+            <p className="imu-frame">{p.frameId || name}</p>
+            <dl>
+              {[
+                ['加速度 XYZ（m/s²）', vector(p.imuAccelerometer, 3) ? p.imuAccelerometer : null],
+                ['角速度 XYZ（rad/s）', vector(p.imuGyroscope, 3) ? p.imuGyroscope : null],
+                ['横滚 / 俯仰 / 偏航（°）', angles],
+              ].map(([title, values]) => (
+                <div key={String(title)}>
+                  <dt>{title}</dt>
+                  <dd>
+                    {Array.isArray(values) ? values.map((v) => v.toFixed(2)).join(' / ') : '未提供'}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+const icons = { rgb: Camera, depth: ScanLine, lidar: Box, imu: Compass, desktop: Monitor };
+function Preview({
+  channel,
+  name,
+  visible = true,
+  automatic = false,
+}: {
+  channel: keyof typeof icons;
+  name: string;
+  visible?: boolean;
+  automatic?: boolean;
+}) {
+  const stream = useLiveStream(channel, visible, validateVisual, automatic);
+  const viewport = useRef<HTMLDivElement>(null);
+  const p = stream.packet,
+    Icon = icons[channel];
+  const sourceName = p?.sourceLabel || p?.sourceKind || p?.frameId;
+  const [imageFailed, setImageFailed] = useState<number | null>(null);
+  const broken = !!p?.image && imageFailed === p.sequence;
+  const showCurrent = stream.fresh && !broken;
+  const enableText = stream.needsActivation
+    ? '开启深度（会占用相机）'
+    : channel === 'desktop'
+      ? '连接预览'
+      : '恢复预览';
+  return (
+    <section className="panel live-panel sensor-tile" aria-label={name + '预览'}>
       <div className="panel-heading">
-        <b>{name}</b>
-        <ChannelStatus channel={channel} />
+        <b>
+          <Icon size={17} /> {name}
+        </b>
+        <div className="sensor-heading-actions">
+          {broken ? (
+            <span className="channel-status state-error">画面解码失败</span>
+          ) : (
+            <ChannelStatus channel={channel} />
+          )}
+          {channel === 'imu' && (
+            <button
+              className="icon-button"
+              title="全屏查看"
+              aria-label={'全屏查看' + name}
+              onClick={() => void viewport.current?.requestFullscreen().catch(() => {})}
+            >
+              <Maximize size={17} />
+            </button>
+          )}
+        </div>
       </div>
-      <div className={'live-viewport ' + (!stream.fresh ? 'not-fresh' : '')} ref={viewport}>
-        {p?.image ? (
-          <img src={'data:image/jpeg;base64,' + p.image} alt={`${name}真实末帧`} />
+      <div
+        className={
+          'live-viewport ' +
+          (channel === 'imu' ? 'imu-viewport ' : '') +
+          (!showCurrent ? 'not-fresh' : '')
+        }
+        ref={viewport}
+      >
+        {channel === 'imu' ? (
+          <ImuView readings={stream.imus} connected={stream.fresh} />
+        ) : p?.image ? (
+          <img
+            src={'data:image/jpeg;base64,' + p.image}
+            alt={name + (showCurrent ? '实时画面' : '最近有效画面')}
+            onError={() => setImageFailed(p.sequence)}
+            onLoad={() => setImageFailed(null)}
+          />
         ) : p?.points ? (
           <PointCloud points={p.points} />
         ) : (
           <div className="live-empty">
-            <Monitor size={48} strokeWidth={1} />
-            <h3>{stream.status === 'unconfigured' ? `${name}待接入` : `等待${name}`}</h3>
-            <p>{stream.message}</p>
-            <small>
-              {stream.canStart
-                ? '点击连接后读取真实画面；不会自动连接'
-                : '完成数据源核对后，即可在这里预览'}
-            </small>
+            <Icon size={35} strokeWidth={1} />
+            <h3>{stream.needsActivation ? '等待手动开启' : '等待' + name}</h3>
           </div>
         )}
-        {p && !stream.fresh && <div className="live-stale">已停止或过期 · 此画面不是当前状态</div>}
-        <button
-          className="icon-button fullscreen"
-          title="全屏查看"
-          aria-label="全屏查看"
-          onClick={() => void viewport.current?.requestFullscreen().catch(() => {})}
-        >
-          <Maximize size={18} />
-        </button>
+        {broken && <div className="live-stale">图像解码失败，等待有效图像</div>}
+        {p && channel !== 'imu' && !showCurrent && !broken && (
+          <div className="live-stale">最近有效帧 · 当前未更新</div>
+        )}
+        {channel !== 'imu' && (
+          <button
+            className="icon-button fullscreen"
+            title="全屏查看"
+            aria-label={'全屏查看' + name}
+            onClick={() => void viewport.current?.requestFullscreen().catch(() => {})}
+          >
+            <Maximize size={17} />
+          </button>
+        )}
       </div>
       <div className="live-controls">
         <button
           className={stream.active ? 'secondary' : 'primary'}
+          disabled={!visible || (!stream.active && !stream.canStart)}
+          title={stream.message}
           onClick={stream.active ? stream.stop : stream.start}
-          disabled={!stream.active && !stream.canStart}
-          title={!stream.canStart ? stream.message : undefined}
         >
-          {stream.active ? <Unplug size={15} /> : <PlugZap size={15} />}{' '}
-          {stream.active ? '停止预览' : stream.status === 'unconfigured' ? '等待配置' : '连接预览'}
+          {stream.active ? <Unplug size={14} /> : <PlugZap size={14} />}
+          {stream.active ? '停止预览' : stream.canStart ? enableText : '等待配置'}
         </button>
-        <span role="status">{stream.message}</span>
+        <span role="status">{broken ? '当前 JPEG 无法解码' : stream.message}</span>
       </div>
-      <div className="source-fields">
+      {stream.needsActivation && (
+        <p className="sensor-activation-note">
+          仅在 Hiking 待机时短暂读取深度；结束后释放相机，需再次手动开启。
+        </p>
+      )}
+      <dl className="sensor-facts">
         <div>
-          <small>来源 / 坐标系</small>
-          <b>{p?.frameId || '待核对'}</b>
+          <dt>数据来源</dt>
+          <dd>{channel === 'imu' ? '各 IMU 独立采样' : sourceName || '等待数据'}</dd>
         </div>
         <div>
-          <small>源时间戳（原时钟）</small>
-          <b className="mono">
-            {p?.stamp ? `${p.stamp.sec}.${String(p.stamp.nanosec).padStart(9, '0')}` : '未提供'}
-          </b>
+          <dt>本机最近收帧</dt>
+          <dd>
+            {stream.receivedAt
+              ? new Date(stream.receivedAt).toLocaleTimeString('zh-CN', { hour12: false })
+              : '—'}
+            {stream.receivedAt && (
+              <>
+                {' '}
+                · <FrameAge receivedAt={stream.receivedAt} active={stream.active} /> 前
+              </>
+            )}
+          </dd>
         </div>
         <div>
-          <small>显示帧率 / 本地新鲜度</small>
-          <b>
-            {stream.fresh ? stream.fps.toFixed(1) + ' fps' : '—'} /{' '}
-            <FrameAge receivedAt={stream.receivedAt} active={stream.active} />
-          </b>
+          <dt>接收帧率</dt>
+          <dd>{showCurrent && stream.fps > 0 ? stream.fps.toFixed(1) + ' fps' : '—'}</dd>
         </div>
-        <div>
-          <small>
-            {channel === 'lidar'
-              ? '抽样点数 / 原始点数'
-              : channel === 'depth'
-                ? '显示距离 / 有效像素'
-                : '查看方式'}
-          </small>
-          <b>
-            {channel === 'lidar'
-              ? `${(p?.points?.length ?? 0) / 3} / ${p?.pointCount ?? '—'}`
-              : channel === 'depth'
-                ? p?.displayRangeMeters
-                  ? `${p.displayRangeMeters.join('–')} m / ${((p.validFraction ?? 0) * 100).toFixed(0)}%`
-                  : '待数据'
-                : '只读 · 不接收键鼠'}
-          </b>
-        </div>
-      </div>
-    </div>
+        {p?.stamp && (
+          <div>
+            <dt>源时间戳（秒）</dt>
+            <dd>
+              {p.stamp.sec}.{String(p.stamp.nanosec).padStart(9, '0')}
+            </dd>
+          </div>
+        )}
+        {p?.frameId && channel !== 'imu' && (
+          <div>
+            <dt>坐标系 / 设备</dt>
+            <dd>{p.frameId}</dd>
+          </div>
+        )}
+        {p?.width && p.height ? (
+          <div>
+            <dt>预览分辨率</dt>
+            <dd>
+              {p.width} × {p.height}
+            </dd>
+          </div>
+        ) : null}
+        {channel === 'depth' && (
+          <>
+            <div>
+              <dt>有效像素</dt>
+              <dd>
+                {Number.isFinite(p?.validFraction)
+                  ? (100 * p!.validFraction!).toFixed(1) + '%'
+                  : '—'}
+              </dd>
+            </div>
+            <div>
+              <dt>实测深度范围</dt>
+              <dd>
+                {p?.depthRangeMeters?.length === 2
+                  ? p.depthRangeMeters.map((v) => v.toFixed(2)).join(' – ') + ' m'
+                  : '—'}
+              </dd>
+            </div>
+            <div>
+              <dt>显示范围</dt>
+              <dd>
+                {p?.displayRangeMeters?.length === 2
+                  ? p.displayRangeMeters.join(' – ') + ' m'
+                  : '—'}
+              </dd>
+            </div>
+          </>
+        )}
+        {channel === 'lidar' && (
+          <div>
+            <dt>显示点数 / 原始点数</dt>
+            <dd>
+              {p?.points ? p.points.length / 3 : '—'} / {p?.pointCount ?? '—'}
+            </dd>
+          </div>
+        )}
+      </dl>
+    </section>
   );
 }
 export function LiveDesktop() {
@@ -197,53 +410,40 @@ export function LiveDesktop() {
     <div className="page-enter">
       <div className="section-lead">
         <div>
-          <span className="eyebrow">PC2 · LIVE DESKTOP</span>
-          <h2>把 PC2，放在眼前</h2>
-          <p>查看 PC2 当前桌面，支持全屏预览。连接与画面新鲜度独立显示。</p>
+          <h2>PC2 桌面</h2>
+          <p>手动连接以只读方式查看 PC2 桌面。</p>
         </div>
-        <span className="badge">只看画面</span>
       </div>
       <Preview channel="desktop" name="PC2 桌面" />
-      <div className="note">
-        当前网页提供只读画面，不接收键鼠。NoMachine 交互连接仍在排查，桌面预览与它分别验证。
-      </div>
     </div>
   );
 }
+const sensorTiles = [
+  { channel: 'rgb', name: '彩色相机' },
+  { channel: 'depth', name: '深度相机' },
+  { channel: 'lidar', name: '三维点云' },
+  { channel: 'imu', name: '惯性传感器' },
+] as const;
 export function LiveSensors() {
-  const [channel, setChannel] = useState<'rgb' | 'depth' | 'lidar'>('rgb');
-  const items = [
-    { id: 'rgb', name: '彩色相机', icon: Camera },
-    { id: 'depth', name: '深度视图', icon: ScanLine },
-    { id: 'lidar', name: '三维点云', icon: Box },
-  ] as const;
+  const [enabled, setEnabled] = useState(true);
   return (
     <div className="page-enter">
       <div className="section-lead">
         <div>
-          <span className="eyebrow">SENSOR STUDIO</span>
-          <h2>感知世界的每一层</h2>
-          <p>订阅已有 RGB、深度和雷达数据；切换通道即结束上一条预览。</p>
+          <h2>传感器</h2>
+          <p>各数据源独立采样，按各自的收帧时间更新。</p>
         </div>
+        <button className="secondary" onClick={() => setEnabled(!enabled)}>
+          {enabled ? <Pause size={14} /> : <Play size={14} />}{' '}
+          {enabled ? '暂停所有预览' : '恢复只读预览'}
+        </button>
       </div>
-      <div className="live-tabs">
-        {items.map((i) => (
-          <button
-            key={i.id}
-            className={i.id === channel ? 'primary' : 'secondary'}
-            onClick={() => setChannel(i.id)}
-          >
-            <i.icon size={18} />
-            {i.name}
-            <ChannelStatus channel={i.id} compact />
-          </button>
+      <div className="sensor-wall">
+        {sensorTiles.map((t) => (
+          <Preview key={t.channel} {...t} automatic visible={enabled} />
         ))}
       </div>
-      <Preview key={channel} channel={channel} name={items.find((i) => i.id === channel)!.name} />
-      <div className="note">
-        深度颜色图用于预览，点云最多显示 3,000
-        个抽样点。各通道未做时间同步，不能作为已标定融合结果。热成像、声音与环境接口保留后续扩展。
-      </div>
+      <EnvironmentReadings visible={enabled} />
     </div>
   );
 }

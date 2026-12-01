@@ -43,6 +43,8 @@ try {
     'scripts/navigation.mjs',
     'scripts/navigation-pcd.mjs',
     'scripts/pc2/observer.py',
+    'scripts/pc2/environment_observer.py',
+    'scripts/pc2/depth_lease.py',
     'public/model-manifest.json',
     'pc2.example.json',
     'LICENSE',

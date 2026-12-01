@@ -1,6 +1,6 @@
 {
   "name": "g1-workbench",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "productName": "G1 工作台",
   "license": "MIT",
   "main": "desktop/main.mjs",
